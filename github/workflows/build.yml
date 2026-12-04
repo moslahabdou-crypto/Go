@@ -1,0 +1,121 @@
+name: Build Reverse Horror
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: reverse_horror
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Gradle 8.1.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.1.1"
+
+      - name: Inspect mod build files
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          root = Path(".")
+          required = [
+              "build.gradle",
+              "settings.gradle",
+              "gradle.properties",
+              "gradle/wrapper/gradle-wrapper.properties",
+              "gradlew",
+              "gradlew.bat",
+              "src/main/resources/META-INF/mods.toml",
+          ]
+          missing = [p for p in required if not (root / p).is_file()]
+          if missing:
+              print("ERROR: Missing required build files:")
+              print("\\n".join(f" - {p}" for p in missing))
+              sys.exit(1)
+
+          build = (root / "build.gradle").read_text(encoding="utf-8")
+          props_text = (root / "gradle.properties").read_text(encoding="utf-8")
+          wrapper = (root / "gradle/wrapper/gradle-wrapper.properties").read_text(encoding="utf-8")
+          mods = (root / "src/main/resources/META-INF/mods.toml").read_text(encoding="utf-8")
+
+          props = {}
+          for line in props_text.splitlines():
+              line = line.strip()
+              if line and not line.startswith("#") and "=" in line:
+                  key, value = line.split("=", 1)
+                  props[key.strip()] = value.strip()
+
+          referenced = set(re.findall(r"\\b(?:mod_version|mod_group_id|mod_id|minecraft_version|forge_version|mapping_channel|mapping_version)\\b", build))
+          missing_props = sorted(k for k in referenced if k not in props)
+          if missing_props:
+              print("ERROR: build.gradle references undefined gradle.properties values:")
+              print("\\n".join(f" - {k}" for k in missing_props))
+              sys.exit(1)
+
+          checks = {
+              "mod_id": r'^\\s*modId\\s*=\\s*"([^"]+)"',
+              "mod_version": r'^\\s*version\\s*=\\s*"([^"]+)"',
+          }
+          for key, pattern in checks.items():
+              match = re.search(pattern, mods, re.MULTILINE)
+              if not match:
+                  print(f"ERROR: mods.toml is missing {key}.")
+                  sys.exit(1)
+              if match.group(1) != props.get(key):
+                  print(f"ERROR: mods.toml {key}={match.group(1)} does not match gradle.properties {key}={props.get(key)}.")
+                  sys.exit(1)
+
+          dist = re.search(r"distributionUrl=.*gradle-([0-9.]+)-", wrapper)
+          if not dist:
+              print("ERROR: Could not determine the Gradle wrapper version.")
+              sys.exit(1)
+          print(f"Wrapper distribution declares Gradle {dist.group(1)}.")
+          print(f"Configured Minecraft: {props.get('minecraft_version')}")
+          print(f"Configured Forge: {props.get('forge_version')}")
+          print(f"Configured Java toolchain: 17")
+
+          java_files = list((root / "src/main/java").rglob("*.java")) if (root / "src/main/java").exists() else []
+          if not java_files:
+              print("ERROR: No Java source files found under src/main/java.")
+              sys.exit(1)
+          print(f"Found {len(java_files)} Java source files.")
+          print("Build-file inspection passed.")
+          PY
+
+      - name: Build Forge mod
+        run: gradle --no-daemon clean build
+
+      - name: Upload JAR
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reverse-horror-forge-1.20.1
+          path: reverse_horror/build/libs/*.jar
+          if-no-files-found: warn
+          retention-days: 14
