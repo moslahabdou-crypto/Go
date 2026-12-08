@@ -1,0 +1,82 @@
+
+name: Build jar
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract mod archive
+        run: |
+          ZIP_FILE=$(find . -maxdepth 1 -name '*stage2.zip' | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "ERROR: Mod ZIP file not found!"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -q "$ZIP_FILE" -d extracted
+
+          echo "Archive extracted successfully."
+          find extracted -maxdepth 3 -type f | head -100
+
+      - name: Find build files
+        run: |
+          WRAPPER=$(find extracted -type f -name gradlew | head -n 1)
+
+          if [ -n "$WRAPPER" ]; then
+            PROJECT_DIR=$(dirname "$WRAPPER")
+          else
+            BUILD_FILE=$(find extracted -type f \( -name build.gradle -o -name build.gradle.kts \) | head -n 1)
+
+            if [ -z "$BUILD_FILE" ]; then
+              echo "ERROR: No Gradle build files found inside ZIP!"
+              exit 1
+            fi
+
+            PROJECT_DIR=$(dirname "$BUILD_FILE")
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Found project: $PROJECT_DIR"
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+
+      - name: Build mod
+        run: |
+          cd "$PROJECT_DIR"
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew build
+          else
+            gradle build
+          fi
+
+      - name: Upload JAR files
+        uses: actions/upload-artifact@v4
+        with:
+          name: Inverted-Horror-Build
+          path: extracted/**/build/libs/*.jar
+          if-no-files-found: error
