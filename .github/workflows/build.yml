@@ -36,7 +36,7 @@ jobs:
 
       - name: Build with Gradle
         working-directory: ${{ steps.project.outputs.dir }}
-        run: bash gradlew build --stacktrace
+        run: bash gradlew build
 
       - name: Upload mod jar
         uses: actions/upload-artifact@v7
